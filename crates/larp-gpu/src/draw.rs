@@ -5452,7 +5452,7 @@ impl State {
                     built.found[k as usize / 64] |= 1 << (k % 64);
                 }
                 let staged = title(k).and_then(|_| crate::descriptor::staged_record(handle(k)));
-                let entry = match title(k).and_then(|_| bytes_word(list, host, &mut self.memo, &staged)) {
+                let entry = match title(k).and_then(|_| bytes_word(list, host, &mut self.memo, handle(k))) {
                     Some(word) => {
                         built.bytes.push(k);
                         Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
@@ -5624,7 +5624,7 @@ impl State {
         use crate::tablefill::{self, N};
         let staged = crate::descriptor::staged_record(handle);
         let found = if was_bytes {
-            bytes_word(list, host, &mut self.memo, &staged)
+            bytes_word(list, host, &mut self.memo, handle)
         } else {
             self.list_entry(list, title, host, heap_key, staged_here, handle, staged, entry_kind(old), false, None)
                 .filter(|e| e.own == Own::of(old))
@@ -5808,9 +5808,8 @@ impl State {
     /// (found, or made now; nothing is held for it, [`State::live`]) and
     /// made readable.
     ///
-    /// `record`: the record at `handle` as the caller read it
-    /// (`crate::descriptor::staged_record`), shared with the walk's other
-    /// reads of it ([`bytes_word`]) so a build reads it once.
+    /// `_record_passed`: a record snapshot the caller read; ignored —
+    /// this entry reads the record itself (see the read inside).
     #[allow(clippy::too_many_arguments)]
     fn list_entry(
         &mut self,
@@ -5820,7 +5819,7 @@ impl State {
         heap_key: usize,
         staged_here: bool,
         handle: u64,
-        record: Option<crate::descriptor::Record>,
+        _record_passed: Option<crate::descriptor::Record>,
         kind: ResourceType,
         read: bool,
         kept: Option<(Own, u32)>,
@@ -5852,6 +5851,11 @@ impl State {
             count(null_kind);
             return Some(Entry { word: host.title_null(), owed: false, lasts: Lasts::List, own: Own::None });
         }
+        // Read fresh here, not the caller's snapshot: sharing one read
+        // across a walk's reads (the read-once change) bound stale
+        // records for entries the title rewrites mid-walk (skin/hair
+        // materials wrong in cutscenes). The passed record is ignored.
+        let record = crate::descriptor::staged_record(handle);
         // Named by the list already, with nothing left to make readable (or
         // nothing to make readable now: the stage does not read it).
         if staged_here
@@ -6879,9 +6883,14 @@ fn bytes_word(
     list: &HostList,
     host: &crate::descriptor::host::HostHeap,
     memo: &mut Memo,
-    record: &Option<crate::descriptor::Record>,
+    handle: u64,
 ) -> Option<u32> {
-    let r = record.as_ref()?;
+    // Read fresh, as before the read-once sharing: a record the title
+    // rewrites between a walk's reads must be seen by each read as the
+    // title left it at that moment, not as a stale snapshot (skin/hair
+    // materials bound wrong, observed in cutscenes).
+    let staged = crate::descriptor::staged_record(handle);
+    let r = staged.as_ref()?;
     let (at, len) = crate::descriptor::stage::carried_bytes(r)?;
     let (copy, units) = memo.fed_view(host, at, len, Asker::TableView)?;
     copy.refresh(list, at, u64::from(len), Ask::sized(Who::TableSrv, u64::from(len)));
